@@ -45,8 +45,10 @@ static bool presented;
 static std::atomic<bool> sceneReleasePending;
 void rend_scene_parsed()
 {
+#ifdef __vita__
 	if (config::EarlySceneRelease && sceneReleasePending.exchange(false))
 		renderEnd.Set();
+#endif
 }
 
 // Pipelined rendering: the scene of the next frame is parsed on a helper thread while the render thread
@@ -68,10 +70,12 @@ bool rend_parse_on_helper() {
 
 static void glAcquire()
 {
+#ifdef __vita__
 	if (!glHeld && config::PipelineRender) {
 		rendGlMutex.lock();
 		glHeld = true;
 	}
+#endif
 }
 
 static void glRelease()
@@ -880,7 +884,11 @@ int rend_end_render(int tag, int cycles, int jitter, void *arg)
 		asic_RaiseInterrupt(holly_RENDER_DONE_isp);
 		asic_RaiseInterrupt(holly_RENDER_DONE_vd);
 	}
+#ifdef __vita__
 	if (pend_rend && config::ThreadedRendering && !config::NoRenderWait) {
+#else
+	if (pend_rend && config::ThreadedRendering) {
+#endif
 		renderEnd.Wait();
 	}
 
