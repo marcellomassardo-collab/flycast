@@ -530,7 +530,14 @@ void arm7backend_flush()
 	loadReg(r1, INTR_PEND);					// load Interrupt
 	ass.Cmp(r3, 0);
 	ass.B(le, &arm_exit);					// exit if counter <= 0
-	ass.Ubfx(r2, r0, 2, 21);				// assuming 8 MB address space max (23 bits)
+	{
+		// The index has to stay inside EntryPoints, which has ARAM_SIZE_MAX / 4 entries: 8 MB (23 bits) on most
+		// platforms, 2 MB on the Vita, where a fixed 21-bit field read past the end of the table and jumped there.
+		int bits = 0;
+		while ((1u << bits) < ARAM_SIZE_MAX)
+			bits++;
+		ass.Ubfx(r2, r0, 2, bits - 2);
+	}
 	ass.Cmp(r1, 0);
 	ass.B(ne, &arm_dofiq);					// if interrupt pending, handle it
 

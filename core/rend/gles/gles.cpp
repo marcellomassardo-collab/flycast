@@ -874,6 +874,12 @@ void termGLCommon()
 	paletteTextureId = 0;
 	// RTT
 	gl.rtt.framebuffer.reset();
+#ifdef __vita__
+	{
+		void vitaRttPoolClear();
+		vitaRttPoolClear();
+	}
+#endif
 
 	gl.ofbo.framebuffer.reset();
 	glcache.DeleteTextures(1, &gl.dcfb.tex);
@@ -1701,6 +1707,13 @@ bool OpenGLRenderer::renderFrame(int width, int height)
 		glPrimitiveRestartIndex(-1);
 	}
 #endif
+#endif
+#ifdef __vita__
+	{
+		extern volatile u32 vitaRttState[4];
+		vitaRttState[1] = 0;
+		vitaRttState[3]++;
+	}
 #endif
 	//setup render target first
 	if (is_rtt) {

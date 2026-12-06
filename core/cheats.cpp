@@ -598,6 +598,15 @@ found_cheats:
 			cheats.emplace_back(Cheat::Type::setValue,    "easy sync",      true, 32, 0x052ee0, 0x4cbebc20, true); // 2.5 -> 100000000
 		}
 
+#ifdef __vita__
+		else if (gameId == "DR001")
+		{
+			// Sturmwind: the warning screen is timed by an empty loop counting to 0x10ffffff, which takes
+			// 40 seconds on the Vita. Count to a quarter of that.
+			cheats.emplace_back(Cheat::Type::runNextIfEq, "short warning ifeq", true, 32, 0x017dac, 0x10ffffff, true);
+			cheats.emplace_back(Cheat::Type::setValue,    "short warning",      true, 32, 0x017dac, 0x043fffff, true);
+		}
+#endif
 
 		if (cheats.size() > cheatCount)
 			setActive(true);

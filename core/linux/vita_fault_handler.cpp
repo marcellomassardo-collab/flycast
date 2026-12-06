@@ -10,6 +10,8 @@
 #include "hw/mem/addrspace.h"
 #include "hw/mem/mem_watch.h"
 
+volatile u32 vitaRttState[4];	// last render-to-texture format/size, in-rtt flag, rtt frames, frames
+
 static KuKernelAbortHandler nextHandler;
 static __thread int threadInFault = 0;
 
@@ -61,18 +63,50 @@ void abortHandler(KuKernelAbortContext *abortContext)
 #endif
 	// The pages being remapped can stay unreachable for hundreds of milliseconds at start, and the fault
 	// can hit this handler's own callees: wait and retry instead of giving up at the first nested fault.
-	if (threadInFault < 50)
+	// A fault that comes back at the same place for three seconds is not a remap in progress but a real
+	// invalid access: report it and stop instead of retrying for ever.
+	static uintptr_t lastFar, lastPc;
+	static int sameFault;
+	if ((uintptr_t)abortContext->FAR == lastFar && (uintptr_t)abortContext->pc == lastPc)
+		sameFault++;
+	else {
+		lastFar = (uintptr_t)abortContext->FAR;
+		lastPc = (uintptr_t)abortContext->pc;
+		sameFault = 0;
+	}
+	if (threadInFault < 50 && sameFault < 300)
 	{
 		threadInFault++;
-		if (threadInFault == 1)
-			ERROR_LOG(COMMON, "Memory remap race condition detected for address %p. Waiting 10 ms...", (void *)abortContext->FAR);
+		if (threadInFault == 1 && sameFault < 3)
+			ERROR_LOG(COMMON, "Memory remap race condition detected for address %p (pc %p lr %p). Waiting 10 ms...", (void *)abortContext->FAR,
+					(void *)abortContext->pc, (void *)abortContext->lr);
 		sceKernelDelayThread(10 * 1000);
 		threadInFault--;
 
 		return;
 	}
 
-	ERROR_LOG(COMMON, "SIGSEGV @ %p invalid access to %p", (void*)ctx.pc, (void *)abortContext->FAR);
+	ERROR_LOG(COMMON, "SIGSEGV @ %p (lr %p) invalid access to %p", (void*)ctx.pc, (void *)abortContext->lr, (void *)abortContext->FAR);
+	{
+		// Return addresses still on the stack: the nearest thing to a backtrace available here
+		char trace[640];
+		int len = snprintf(trace, sizeof(trace), "r0 %x r1 %x r2 %x r3 %x stack:", (u32)abortContext->r0, (u32)abortContext->r1,
+				(u32)abortContext->r2, (u32)abortContext->r3);
+		const u32 *sp = (const u32 *)abortContext->sp;
+		SceKernelThreadInfo info{};
+		info.size = sizeof(info);
+		int words = 0;
+		if (sceKernelGetThreadInfo(sceKernelGetThreadId(), &info) >= 0 && (uintptr_t)sp >= (uintptr_t)info.stack
+				&& (uintptr_t)sp < (uintptr_t)info.stack + info.stackSize)
+			words = ((uintptr_t)info.stack + info.stackSize - (uintptr_t)sp) / 4;
+		for (int i = 0, n = 0; i < words && i < 2000 && n < 40 && len < (int)sizeof(trace) - 12; i++)
+			if (sp[i] >= 0x81000000 && sp[i] < 0x82f20000) {
+				len += snprintf(trace + len, sizeof(trace) - len, " %x", sp[i]);
+				n++;
+			}
+		ERROR_LOG(COMMON, "%s", trace);
+		ERROR_LOG(COMMON, "render state: rtt %u key %x rtt frames %u frames %u", vitaRttState[1], vitaRttState[0], vitaRttState[2], vitaRttState[3]);
+	}
 	if (nextHandler != nullptr)
 		nextHandler(abortContext);
 	else

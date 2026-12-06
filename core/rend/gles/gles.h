@@ -183,6 +183,10 @@ public:
 		return t;
 	}
 	GLuint getFramebuffer() const { return framebuffer; }
+#ifdef __vita__
+	// Give the framebuffer a new colour texture, keeping its depth buffer and render target
+	void attachTexture(GLuint newTexture);
+#endif
 	GLuint getDepthBuffer() const { return depthBuffer; }
 
 protected:

@@ -369,6 +369,11 @@ int main(int argc, char* argv[])
 	vglUseTripleBuffering(GL_FALSE);
 	vglSetParamBufferSize(8_MB);	// 6 MB filled up in heavy scenes and forced partial renders
 	vglUseCachedMem(GL_TRUE);
+	// The library does not check whether reserving the per-draw uniform buffer succeeded: when the 2 MB
+	// ring fills up in one scene (level transitions with thousands of draws) it writes through a wild pointer.
+	vglSetVertexBufferSize(8_MB);
+	vglSetFragmentBufferSize(2_MB);
+	vglSetVDMBufferSize(512_KB);
 	// Anti-aliasing has to be chosen before the config is loaded: read rend.VitaMSAA straight from emu.cfg (default off)
 	SceGxmMultisampleMode msaa = SCE_GXM_MULTISAMPLE_NONE;
 	if (FILE *cf = fopen("ux0:data/flycast/emu.cfg", "r"))

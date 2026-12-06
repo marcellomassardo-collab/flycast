@@ -203,6 +203,12 @@ public:
 		map_axis(SDL_CONTROLLER_AXIS_RIGHTX, DC_AXIS2_RIGHT, true);
 		map_axis(SDL_CONTROLLER_AXIS_RIGHTY, DC_AXIS2_UP, false);
 		map_axis(SDL_CONTROLLER_AXIS_RIGHTY, DC_AXIS2_DOWN, true);
+#ifdef __vita__
+		// No spare button for the coin on this pad: arcade games take it from a touch on the screen,
+		// which the input loop reports as button 30
+		if constexpr (Arcade)
+			set_button(DC_BTN_D, 30);
+#endif
 
 		dirty = false;
 	}

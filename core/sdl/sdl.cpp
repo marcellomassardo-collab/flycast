@@ -1,4 +1,7 @@
 #if defined(USE_SDL)
+#ifdef __vita__
+#include <psp2/touch.h>
+#endif
 #include "types.h"
 #include "cfg/cfg.h"
 #include "sdl/sdl.h"
@@ -360,6 +363,35 @@ bool sdl_queue_open_file(const char *path)
 void input_sdl_handle()
 {
 	SDLGamepad::UpdateRumble();
+#ifdef __vita__
+	{
+		// Front touch screen as an extra button (coin in arcade games): only a new
+		// finger landing counts, and it gives a short press.
+		static bool rearInit;
+		static int rearFingers;
+		static u32 rearPressedAt;
+		if (!rearInit) {
+			sceTouchSetSamplingState(SCE_TOUCH_PORT_FRONT, SCE_TOUCH_SAMPLING_STATE_START);
+			rearInit = true;
+		}
+		SceTouchData touch{};
+		int fingers = sceTouchPeek(SCE_TOUCH_PORT_FRONT, &touch, 1) > 0 ? (int)touch.reportNum : 0;
+		std::shared_ptr<SDLGamepad> device = SDLGamepad::GetSDLGamepad((SDL_JoystickID)0);
+		if (device != nullptr)
+		{
+			const u32 now = SDL_GetTicks();
+			if (fingers > rearFingers && rearPressedAt == 0) {
+				device->gamepad_btn_input(30, true);
+				rearPressedAt = now | 1;
+			}
+			else if (rearPressedAt != 0 && now - rearPressedAt >= 120) {
+				device->gamepad_btn_input(30, false);
+				rearPressedAt = 0;
+			}
+		}
+		rearFingers = fingers;
+	}
+#endif
 
 	SDL_Event event;
 	while (SDL_PollEvent(&event))

@@ -428,6 +428,10 @@ bool TextureCacheData::Delete()
 	return true;
 }
 
+#ifdef __vita__
+static std::unique_ptr<GlFramebuffer> rttPool[4];
+#endif
+
 GlFramebuffer *BindRTT(bool withDepthBuffer)
 {
 	GLenum channels, format;
@@ -469,6 +473,22 @@ GlFramebuffer *BindRTT(bool withDepthBuffer)
 	DEBUG_LOG(RENDERER, "RTT packmode=%d stride=%d - %d x %d @ %06x", gl.rendContext->fb_W_CTRL.fb_packmode, gl.rendContext->fb_W_LINESTRIDE * 8,
 			fbw, fbh, texAddress);
 
+#ifdef __vita__
+	if (gl.rtt.framebuffer != nullptr)
+	{
+		// keep the previous one for its size, replacing the oldest entry
+		static int rttPoolNext;
+		int slot = -1;
+		for (int i = 0; i < (int)std::size(rttPool); i++)
+			if (rttPool[i] == nullptr) {
+				slot = i;
+				break;
+			}
+		if (slot == -1)
+			slot = rttPoolNext++ % (int)std::size(rttPool);
+		rttPool[slot] = std::move(gl.rtt.framebuffer);
+	}
+#endif
 	gl.rtt.framebuffer.reset();
 
 	// Create a texture for rendering to
@@ -476,7 +496,31 @@ GlFramebuffer *BindRTT(bool withDepthBuffer)
 	glcache.BindTexture(GL_TEXTURE_2D, texture);
 	glTexImage2D(GL_TEXTURE_2D, 0, channels, fbw, fbh, 0, channels, format, 0);
 
+#ifdef __vita__
+	for (auto& fb : rttPool)
+		if (fb != nullptr && fb->getWidth() == (int)fbw && fb->getHeight() == (int)fbh && (fb->getDepthBuffer() != 0) == withDepthBuffer)
+		{
+			gl.rtt.framebuffer = std::move(fb);
+			gl.rtt.framebuffer->attachTexture(texture);
+			break;
+		}
+	if (gl.rtt.framebuffer == nullptr)
+#endif
 	gl.rtt.framebuffer = std::make_unique<GlFramebuffer>((int)fbw, (int)fbh, withDepthBuffer, texture);
+#ifdef __vita__
+	{
+		// Render-to-texture trace for the fault handler
+		extern volatile u32 vitaRttState[4];
+		GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+		GLenum err = glGetError();
+		u32 key = (gl.rendContext->fb_W_CTRL.fb_packmode << 28) | (fbw << 14) | fbh;
+		if (key != vitaRttState[0] || status != GL_FRAMEBUFFER_COMPLETE || err != GL_NO_ERROR)
+			NOTICE_LOG(RENDERER, "RTT pack %d %u x %u depth %d status %x err %x count %u", gl.rendContext->fb_W_CTRL.fb_packmode, fbw, fbh, withDepthBuffer, status, err, vitaRttState[2]);
+		vitaRttState[0] = key;
+		vitaRttState[1] = 1;
+		vitaRttState[2]++;
+	}
+#endif
 
 	glViewport(0, 0, fbw, fbh);
 
@@ -794,6 +838,27 @@ GlFramebuffer::GlFramebuffer(int width, int height, bool withDepth, bool withTex
 
 	makeFramebuffer(withDepth);
 }
+
+#ifdef __vita__
+void GlFramebuffer::attachTexture(GLuint newTexture)
+{
+	if (texture != 0)
+		glcache.DeleteTextures(1, &texture);
+	texture = newTexture;
+	bind();
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+}
+
+// Framebuffers used for render to texture, kept by size. A game that renders the whole screen to a texture
+// every frame otherwise makes the library allocate a new render target and depth buffer per frame, faster than
+// it releases the old ones, until it cannot start a scene and writes through a wild pointer.
+
+void vitaRttPoolClear()
+{
+	for (auto& fb : rttPool)
+		fb.reset();
+}
+#endif
 
 GlFramebuffer::~GlFramebuffer()
 {
