@@ -281,6 +281,13 @@ void getScaledFramebufferSize(const rend_context& rendCtx, int& width, int& heig
 	else
 	{
 		// Render to texture
+#ifdef __vita__
+		// Render to texture at the console's own size: 544/480 only turns 1024x512 into 1161x580,
+		// 28% more pixels and no longer a power of two, with nothing visible to gain on this panel.
+		if (!config::RenderToTextureBuffer)
+			;
+		else
+#endif
 		if (!config::RenderToTextureBuffer)
 		{
 			if (!config::EmulateFramebuffer)
