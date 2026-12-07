@@ -184,8 +184,11 @@ void main(
 	vtx_offs = in_offs;
 #if USE_GLES2 == 1
 	vtx_uv = float3(in_uv, vpos.z * sp_FOG_DENSITY);
+	float zin = vpos.z;
 	vpos.w = 1.0 / vpos.z;
 	vpos.z = depth_scale.x + depth_scale.y * vpos.w;
+	// vertices beyond depth_scale.z (far in front of the scene) are squeezed just below the near plane
+	vpos.z = lerp(vpos.z, (1.0 - depth_scale.w / zin) * vpos.w, step(depth_scale.z, zin));
 	vpos.xy *= vpos.w;
 #else
 #if DIV_POS_Z == 1
@@ -1637,6 +1640,35 @@ bool OpenGLRenderer::renderFrame(int width, int height)
 	ShaderUniforms.depth_coefs[1] = -1.f;
 	ShaderUniforms.depth_coefs[2] = 0;
 	ShaderUniforms.depth_coefs[3] = 0;
+#ifdef __vita__
+	// The simple shaders write a depth linear in 1/w, scaled by the nearest vertex. Some games put a 2D
+	// overlay at 1/w = 1e6 while the scene stays below 10: the scene is squeezed into a few depth steps
+	// and its polygons flicker in front of each other. Scale the depth on the scene then, and let the
+	// shader squeeze the few vertices beyond it just below the near plane, in the same order.
+	ShaderUniforms.depth_coefs[2] = 1e30f;
+	if (config::UseSimpleShaders && vtx_max_fZ > 100.f)
+	{
+		const float limit = vtx_max_fZ * 0.01f;
+		float sceneMax = 0.f;
+		u32 inFront = 0;
+		for (const Vertex& v : gl.rendContext->verts)
+		{
+			if (v.z >= limit)
+				inFront++;
+			else if (v.z > sceneMax)
+				sceneMax = v.z;
+		}
+		// only a few overlay vertices: a scene that really spans this range keeps the usual scale
+		if (sceneMax > 0.f && inFront <= 64)
+		{
+			constexpr float margin = 0.01f;	// part of the depth range left to the vertices in front
+			const float zlimit = sceneMax * 1.001f;
+			ShaderUniforms.depth_coefs[0] = 2.f * (1.f - margin) / zlimit;
+			ShaderUniforms.depth_coefs[2] = zlimit;
+			ShaderUniforms.depth_coefs[3] = 2.f * margin * zlimit;
+		}
+	}
+#endif
 
 	//VERT and RAM fog color constants
 	FOG_COL_VERT.getRGBColor(ShaderUniforms.ps_FOG_COL_VERT);
