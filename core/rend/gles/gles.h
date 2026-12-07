@@ -143,6 +143,16 @@ public:
 	void update(const void *data, GLsizeiptr size)
 	{
 		bind();
+#ifdef __vita__
+		// vitaGL: a sub-update of a buffer the GPU still uses allocates a new buffer of the largest size ever
+		// set and copies the old tail too. A full update allocates and copies only what is needed.
+		if (size > 0)
+		{
+			glBufferData(type, size, data, usage);
+			this->size = size;
+		}
+		return;
+#endif
 		if (size > this->size)
 		{
 			glBufferData(type, size, data, usage);
