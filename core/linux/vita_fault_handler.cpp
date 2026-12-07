@@ -1,5 +1,8 @@
 #include <kubridge.h>
 #include <psp2/kernel/threadmgr.h>
+#include <psp2/io/fcntl.h>
+#include <cstdarg>
+#include <cstdio>
 
 #include "hw/sh4/dyna/blockmanager.h"
 
@@ -32,6 +35,28 @@ void context_from_segfault(host_context_t *hostctx, void *segfault_ctx)
 	hostctx->pc = abortContext->pc;
 }
 
+
+// The abort handler runs on the faulting thread, which may hold the log or newlib locks at that moment:
+// logging from here can deadlock. Notes go straight to their own file with the kernel calls instead.
+static void faultNote(const char *fmt, ...)
+{
+	char buf[256];
+	va_list args;
+	va_start(args, fmt);
+	int len = vsnprintf(buf, sizeof(buf) - 1, fmt, args);
+	va_end(args);
+	if (len < 0)
+		return;
+	if (len > (int)sizeof(buf) - 2)
+		len = sizeof(buf) - 2;
+	buf[len++] = 10;
+	SceUID fd = sceIoOpen("ux0:data/flycast/data/fault.log", SCE_O_WRONLY | SCE_O_CREAT | SCE_O_APPEND, 0666);
+	if (fd >= 0)
+	{
+		sceIoWrite(fd, buf, len);
+		sceIoClose(fd);
+	}
+}
 
 void abortHandler(KuKernelAbortContext *abortContext)
 {
@@ -78,14 +103,15 @@ void abortHandler(KuKernelAbortContext *abortContext)
 	{
 		threadInFault++;
 		if (threadInFault == 1 && sameFault < 3)
-			ERROR_LOG(COMMON, "Memory remap race condition detected for address %p (pc %p lr %p). Waiting 10 ms...", (void *)abortContext->FAR,
-					(void *)abortContext->pc, (void *)abortContext->lr);
+			faultNote("Memory remap race condition detected for address %p (pc %p lr %p thread %x). Waiting 10 ms...", (void *)abortContext->FAR,
+					(void *)abortContext->pc, (void *)abortContext->lr, sceKernelGetThreadId());
 		sceKernelDelayThread(10 * 1000);
 		threadInFault--;
 
 		return;
 	}
 
+	faultNote("SIGSEGV pc %p lr %p invalid access to %p", (void *)abortContext->pc, (void *)abortContext->lr, (void *)abortContext->FAR);
 	ERROR_LOG(COMMON, "SIGSEGV @ %p (lr %p) invalid access to %p", (void*)ctx.pc, (void *)abortContext->lr, (void *)abortContext->FAR);
 	{
 		// Return addresses still on the stack: the nearest thing to a backtrace available here
@@ -104,6 +130,7 @@ void abortHandler(KuKernelAbortContext *abortContext)
 				len += snprintf(trace + len, sizeof(trace) - len, " %x", sp[i]);
 				n++;
 			}
+		faultNote("%s", trace);
 		ERROR_LOG(COMMON, "%s", trace);
 		ERROR_LOG(COMMON, "render state: rtt %u key %x rtt frames %u frames %u", vitaRttState[1], vitaRttState[0], vitaRttState[2], vitaRttState[3]);
 	}
