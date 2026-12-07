@@ -508,7 +508,6 @@ static void setPlatform(int platform)
 		settings.platform.bios_size = 2_MB;
 		settings.platform.flash_size = 128_KB;
 		break;
-#ifndef __vita__
 	case DC_PLATFORM_NAOMI:
 		settings.platform.ram_size = 32_MB;
 		settings.platform.vram_size = 16_MB;
@@ -516,6 +515,7 @@ static void setPlatform(int platform)
 		settings.platform.bios_size = 2_MB;
 		settings.platform.flash_size = 32_KB;	// battery-backed ram
 		break;
+#ifndef __vita__
 	case DC_PLATFORM_NAOMI2:
 		settings.platform.ram_size = 32_MB;
 		settings.platform.vram_size = 16_MB; // 2x16 MB VRAM, only 16 emulated
