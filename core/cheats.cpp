@@ -602,9 +602,9 @@ found_cheats:
 		else if (gameId == "DR001")
 		{
 			// Sturmwind: the warning screen is timed by an empty loop counting to 0x10ffffff, which takes
-			// 40 seconds on the Vita. Count to a quarter of that.
+			// 40 seconds on the Vita. Count to 1/256 of that: the warning still shows for a moment.
 			cheats.emplace_back(Cheat::Type::runNextIfEq, "short warning ifeq", true, 32, 0x017dac, 0x10ffffff, true);
-			cheats.emplace_back(Cheat::Type::setValue,    "short warning",      true, 32, 0x017dac, 0x043fffff, true);
+			cheats.emplace_back(Cheat::Type::setValue,    "short warning",      true, 32, 0x017dac, 0x0010ffff, true);
 		}
 #endif
 
