@@ -2486,6 +2486,190 @@ static void DYNACALL ninjaStripLit(Sh4Context *ctx)
 	stripBody(ctx);
 }
 
+// The same lit strip routine in the older library version of the arcade build of the game: the steps come in
+// another order, each vertex gets the store queue address it is written to as its control word, and the end of
+// a strip gets -1. Transcribed instruction by instruction: every register ends up as the original leaves it.
+__attribute__((noinline)) static void DYNACALL ninjaStripLitOld(Sh4Context *ctx)
+{
+	u32 r0, r1, r2, r3, r4 = ctx->r[4], r5 = ctx->r[5], r6 = ctx->r[6], r14;
+	const u32 r8 = ctx->r[8];
+	const float f15 = ctx->fr[15];
+	const float32x4_t m0 = vld1q_f32(ctx->xf), m1 = vld1q_f32(ctx->xf + 4), m2 = vld1q_f32(ctx->xf + 8), m3 = vld1q_f32(ctx->xf + 12);
+	const float32x4_t v12 = vld1q_f32(ctx->fr + 12);
+	const float32x4_t U = vsetq_lane_f32(0.f, vld1q_f32(ctx->fr + 8), 3);	// fv8 with fr11 = 0
+	u32 fpul = ctx->fpul;
+	bool T;
+	int verts = 0;
+	u8 *const ram = &mem_b[0];
+	const u32 rmask = RAM_MASK;
+	auto rd32 = [ram, rmask](u32 a) -> u32 {
+		if (likely((a & 0x1C000000) == 0x0C000000)) { u32 v; memcpy(&v, ram + (a & rmask), 4); return v; }
+		return ReadMem32(a);
+	};
+	auto ldv2 = [ram, rmask](u32 a) -> float32x2_t {
+		if (likely((a & 0x1C000000) == 0x0C000000)) return vld1_f32((const float *)(ram + (a & rmask)));
+		return vitahle::ldv2(a);
+	};
+	auto pref = [ram, rmask, ctx](u32 a) {
+		if ((a >> 26) == 0x38) ctx->doSqWrite(a, ctx);
+		else if ((a & 0x1C000000) == 0x0C000000) __builtin_prefetch(ram + (a & rmask));
+	};
+	static const uint32_t maskMidA[4] = { 0, ~0u, ~0u, 0 }, mask0A[4] = { ~0u, 0, 0, 0 };
+	const uint32x4_t maskMid = vld1q_u32(maskMidA), mask0 = vld1q_u32(mask0A);
+	float32x2_t p45, p67, p01;	// fr4/fr5, fr6/fr7, fr0/fr1 as loaded
+	float32x4_t outA = vdupq_n_f32(0.f), outB = outA;
+	float fr2 = 0.f, fr3 = 0.f, fr11 = ctx->fr[11];
+
+	r2 = 309;
+	r3 = rd32(r4); r4 += 4;
+	r6 -= 32;
+	r0 = rd32(r4);
+	r14 = r4;
+	r4 += 32;
+	if ((r0 & 1) == 0) {
+		r14 = rd32(r14 + 4);
+		r4 -= 24;
+		r14 += r4;
+	}
+	p45 = ldv2(r14); r14 += 8;
+	for (;;)
+	{
+		p67 = ldv2(r14); r14 += 8;
+	vertex:
+		// 71f6
+		verts++;
+		fr2 = 0.f + vget_lane_f32(p67, 1);
+		r6 += 64;
+		fr3 = 0.f;
+		r5 += 32;
+		p01 = ldv2(r14); r14 += 8;
+		const float32x4_t v = vaddq_f32(vaddq_f32(vmulq_lane_f32(m0, p45, 0), vmulq_lane_f32(m1, p45, 1)),
+				vaddq_f32(vmulq_lane_f32(m2, p67, 0), m3));
+		fr11 = 0.f;
+		r3--;
+		r1 = r14;
+		// fipr fv12,fv0 with fv0 = (fr0, fr1, fr2, 0)
+		const float32x4_t fv0 = vcombine_f32(p01, vset_lane_f32(0.f, vdup_n_f32(fr2), 1));
+		fr3 = dot4(v12, fv0);
+		if (r3 != 0)
+		{
+			r0 = rd32(r4);
+			r14 = rd32(r4 + 4);
+			r4 += 32;
+			if ((r0 & 1) == 0) {
+				r4 -= 24;
+				pref(r4);
+				r14 += r4;
+				pref(r14);
+			}
+			else {
+				r14 = r4 - 32;
+				pref(r4);
+			}
+		}
+		else
+		{
+			r4 += 32;
+			r14 = r4 - 32;
+			pref(r4);
+		}
+		const float inv = 1.f / vgetq_lane_f32(v, 0);
+		fpul = bits(f15);
+		const bool lit = fr3 > 0.f;
+		fr11 = dot4(vsetq_lane_f32(fr3, fv0, 3), U);
+		fr2 = f15;
+		if (lit)
+		{
+			fr2 += fr3;
+			fpul = ftrc(fr11);
+			fr3 = 0.f;
+			r0 = fpul;
+			const bool g = (s32)r0 > (s32)r2;
+			r0 <<= 2;
+			if (g) {
+				r0 = rd32(r0 + r8);
+				fpul = r0;
+				fr3 = fromBits(fpul);
+			}
+		}
+		else
+			fr3 = 0.f;
+		p01 = ldv2(r1);
+		const float32x4_t vinv = vdupq_n_f32(inv);
+		outA = vbslq_f32(maskMid, vmulq_f32(v, vinv), vbslq_f32(mask0, v, vinv));
+		outB = vcombine_f32(p01, vset_lane_f32(fr3, vdup_n_f32(fr2), 1));
+		r6 -= 32;
+		const u32 ctrl = r3 != 0 ? r6 : 0xffffffff;
+		if (likely((r6 >> 26) == 0x38 && (r6 & 31) == 0))
+		{
+			float *q = (float *)((u8 *)ctx->sq_buffer + (r6 & 0x20));
+			vst1q_f32(q, outA);
+			vst1q_f32(q + 4, outB);
+			memcpy(q, &ctrl, 4);
+		}
+		else
+		{
+			wrPair(ctx, r6 + 24, vgetq_lane_f32(outB, 2), vgetq_lane_f32(outB, 3));
+			wrPair(ctx, r6 + 16, vgetq_lane_f32(outB, 0), vgetq_lane_f32(outB, 1));
+			wrPair(ctx, r6 + 8, vgetq_lane_f32(outA, 2), vgetq_lane_f32(outA, 3));
+			wrPair(ctx, r6, vgetq_lane_f32(outA, 0), vgetq_lane_f32(outA, 1));
+			wr32(ctx, r6, ctrl);
+		}
+		if (r3 != 0)
+		{
+			// 7278
+			p45 = ldv2(r14); r14 += 8;
+			pref(r6);
+			continue;
+		}
+		// 7280: end of the strip, then the header of the next one
+		r0 = rd32(r14); r14 += 4;
+		r1 = 0xffffffff;
+		T = (s32)r0 > 0;
+		pref(r6);
+		if (!T)
+			break;
+		T = (r0 & 128) == 0;
+		r3 = rd32(r14); r14 += 4;
+		if (T)
+			break;
+		r0 = rd32(r14);
+		r4 += 8;
+		p45 = ldv2(r14); r14 += 8;
+		p67 = ldv2(r14); r14 += 8;
+		if ((r0 & 1) == 0) {
+			r4 -= 24;
+			fpul = bits(vget_lane_f32(p45, 1));
+			r14 = fpul + r4;
+			p45 = ldv2(r14); r14 += 8;
+			continue;
+		}
+		goto vertex;
+	}
+	r4 -= 32;
+	r6 += 32;
+	ctx->r[0] = r0; ctx->r[1] = r1; ctx->r[2] = r2; ctx->r[3] = r3; ctx->r[4] = r4; ctx->r[5] = r5;
+	ctx->r[6] = r6; ctx->r[14] = r14;
+	vst1_f32(ctx->fr, vget_low_f32(outB));
+	ctx->fr[2] = fr2; ctx->fr[3] = fr3;
+	vst1q_f32(ctx->fr + 4, outA);
+	ctx->fr[4] = vgetq_lane_f32(outA, 0);
+	ctx->fr[11] = fr11;
+	ctx->fpul = fpul;
+	ctx->sr.T = T;
+	ctx->cycle_counter -= (int)(verts * 45 * 200 / std::max(1, (int)config::Sh4Clock));
+}
+
+static bool ninjaStripLitOldAt(u32 vaddr)
+{
+	if ((vaddr & 0x1C000001) != 0x0C000000 || IReadMem16(vaddr) != 0xe27f || IReadMem16(vaddr + 2) != 0x6346)
+		return false;
+	u32 h = 0x811c9dc5;
+	for (u32 a = vaddr; a < vaddr + 108 * 2; a += 2)
+		h = (h ^ IReadMem16(a)) * 0x01000193;
+	return h == 0x91a992c3;
+}
+
 // The second variant of the same routine (8c101a52 in the game it was found in): no specular term, two
 // vertices per turn of the loop, kept alternately in fv4 and fv8. Same faithful transcription: every
 // register ends up with the value the original leaves in it.
@@ -3045,6 +3229,8 @@ void Arm32Assembler::compile(RuntimeBlockInfo* block, bool force_checks, bool op
 	{
 		if (vitahle::ninjaStripLitAt(block->vaddr))
 			hleRoutine = (void *)vitahle::ninjaStripLit;
+		else if (vitahle::ninjaStripLitOldAt(block->vaddr))
+			hleRoutine = (void *)vitahle::ninjaStripLitOld;
 		else if (config::DynarecHleVertex2 && vitahle::ninjaStripDiffuseAt(block->vaddr))
 			hleRoutine = (void *)vitahle::ninjaStripDiffuse;
 		else if (config::DynarecHleVertex3 && vitahle::ninjaVertexXformAt(block->vaddr))
