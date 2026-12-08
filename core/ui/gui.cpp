@@ -486,7 +486,16 @@ void gui_start_game(const std::string& path)
 #ifdef __vita__
 	// FIXME: Workaround to get the json database be generated at all
 	if (config::BoxartDisplayMode)
+	{
+		// give the covers' video memory back to the game: the list loads them again when it shows up
+		{
+			std::lock_guard<std::mutex> _(scanner.get_mutex());
+			for (const auto& game : scanner.get_game_list())
+				if (!game.device)
+					imguiDriver->deleteTexture(boxart.getBoxart(game).boxartPath);
+		}
 		boxart.term();
+	}
 #endif
 	gui_setState(GuiState::Loading);
 	gameLoader.load(path);
@@ -964,9 +973,17 @@ static void gui_display_content()
 	ImGui::BeginChild(ImGui::GetID("library"), ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened, ImGuiWindowFlags_DragScrolling);
     {
 		const float totalWidth = ImGui::GetContentRegionMax().x - (!ImGui::GetCurrentWindow()->ScrollbarY ? ImGui::GetStyle().ScrollbarSize : 0);
+#ifdef __vita__
+		// small screen: a fixed grid of 8 by 3 covers
+		const int itemsPerLine = 8;
+		const float boxWidth = totalWidth / itemsPerLine - ImGui::GetStyle().FramePadding.x * 2 - ImGui::GetStyle().ItemSpacing.x;
+		const float boxHeight = ImGui::GetContentRegionAvail().y / 3 - ImGui::GetStyle().FramePadding.y * 2 - ImGui::GetStyle().ItemSpacing.y;
+		const ImVec2 responsiveBoxVec2 = ImVec2(boxWidth, std::min(boxHeight, boxWidth * 1.4f));
+#else
 		const int itemsPerLine = std::max<int>(totalWidth / (uiScaled(150) + ImGui::GetStyle().ItemSpacing.x), 1);
 		const float responsiveBoxSize = totalWidth / itemsPerLine - ImGui::GetStyle().FramePadding.x * 2;
 		const ImVec2 responsiveBoxVec2 = ImVec2(responsiveBoxSize, responsiveBoxSize);
+#endif
 
 		if (config::BoxartDisplayMode)
 			ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(0.5f, 0.5f));

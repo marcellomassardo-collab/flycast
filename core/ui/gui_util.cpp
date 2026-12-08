@@ -565,6 +565,39 @@ static u8 *loadImage(const std::string& path, int& width, int& height)
 	stbi_set_flip_vertically_on_load_thread(0);
 	u8 *imgData = stbi_load_from_file(file, &width, &height, &channels, STBI_rgb_alpha);
 	std::fclose(file);
+#ifdef __vita__
+	// covers are shown small: keep them small in video memory too (area average down to 128 pixels at most)
+	constexpr int MaxSide = 128;
+	if (imgData != nullptr && (width > MaxSide || height > MaxSide))
+	{
+		const int w = width >= height ? MaxSide : std::max(1, width * MaxSide / height);
+		const int h = width >= height ? std::max(1, height * MaxSide / width) : MaxSide;
+		u8 *small = (u8 *)malloc(w * h * 4);
+		if (small != nullptr)
+		{
+			for (int y = 0; y < h; y++)
+			{
+				const int y0 = y * height / h, y1 = std::max(y0 + 1, (y + 1) * height / h);
+				for (int x = 0; x < w; x++)
+				{
+					const int x0 = x * width / w, x1 = std::max(x0 + 1, (x + 1) * width / w);
+					u32 sum[4] {};
+					for (int sy = y0; sy < y1; sy++)
+						for (int sx = x0; sx < x1; sx++)
+							for (int c = 0; c < 4; c++)
+								sum[c] += imgData[(sy * width + sx) * 4 + c];
+					const u32 n = (y1 - y0) * (x1 - x0);
+					for (int c = 0; c < 4; c++)
+						small[(y * w + x) * 4 + c] = sum[c] / n;
+				}
+			}
+			stbi_image_free(imgData);
+			imgData = small;
+			width = w;
+			height = h;
+		}
+	}
+#endif
 	return imgData;
 }
 
