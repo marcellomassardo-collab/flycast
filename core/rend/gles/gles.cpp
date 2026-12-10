@@ -1646,6 +1646,14 @@ bool OpenGLRenderer::renderFrame(int width, int height)
 	// and its polygons flicker in front of each other. Scale the depth on the scene then, and let the
 	// shader squeeze the few vertices beyond it just below the near plane, in the same order.
 	ShaderUniforms.depth_coefs[2] = 1e30f;
+	// The usual -1..1 range moves the far end away from 0, where a 32-bit float depth has no precision left:
+	// distant layers (the sky of Shenmue) end up at the same depth. Write 1/w in 0..1 straight to the buffer.
+	glDepthRangef(config::UseSimpleShaders ? -1.f : 0.f, 1.f);
+	if (config::UseSimpleShaders)
+	{
+		ShaderUniforms.depth_coefs[0] = 1.f / vtx_max_fZ;
+		ShaderUniforms.depth_coefs[1] = 0.f;
+	}
 	if (config::UseSimpleShaders && vtx_max_fZ > 100.f)
 	{
 		const float limit = vtx_max_fZ * 0.01f;
@@ -1663,9 +1671,9 @@ bool OpenGLRenderer::renderFrame(int width, int height)
 		{
 			constexpr float margin = 0.01f;	// part of the depth range left to the vertices in front
 			const float zlimit = sceneMax * 1.001f;
-			ShaderUniforms.depth_coefs[0] = 2.f * (1.f - margin) / zlimit;
+			ShaderUniforms.depth_coefs[0] = (1.f - margin) / zlimit;
 			ShaderUniforms.depth_coefs[2] = zlimit;
-			ShaderUniforms.depth_coefs[3] = 2.f * margin * zlimit;
+			ShaderUniforms.depth_coefs[3] = margin * zlimit;
 		}
 	}
 #endif
