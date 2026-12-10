@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <vector>
 /*
 	This file is part of Flycast.
 
@@ -3216,6 +3218,459 @@ static bool ninjaStripLitAt(u32 vaddr)
 		h = (h ^ IReadMem16(a)) * 0x01000193;
 	return h == 0x2b62475d;
 }
+
+// Native versions of the model renderer of Shenmue: the lit vertex loops and the triangle strip loops that
+// cull each triangle in software and send the visible ones through the store queues. Recognised by their
+// code, like the routines above. These return the guest address to continue from.
+static inline u32 chargeCycles(Sh4Context *ctx, u32 pc, int cycles)
+{
+	ctx->cycle_counter -= cycles * 200 / std::max(1, (int)config::Sh4Clock);
+	return pc;
+}
+static inline s32 rds16(u32 a)
+{
+	if (likely((a & 0x1C000000) == 0x0C000000))
+		return *(const int16_t *)&mem_b[a & RAM_MASK];
+	return (int16_t)ReadMem16(a);
+}
+static inline float32x4_t ldv4(u32 a)
+{
+	if (likely((a & 0x1C000000) == 0x0C000000))
+		return vld1q_f32((const float *)&mem_b[a & RAM_MASK]);
+	const float t[4] = { rdf(a), rdf(a + 4), rdf(a + 8), rdf(a + 12) };
+	return vld1q_f32(t);
+}
+static inline void stv4(Sh4Context *ctx, u32 a, float32x4_t v)
+{
+	if (likely((a & 0x1C000000) == 0x0C000000 && (a >> 26) != 0x38))
+		vst1q_f32((float *)&mem_b[a & RAM_MASK], v);
+	else
+	{
+		float t[4];
+		vst1q_f32(t, v);
+		for (int i = 0; i < 4; i++)
+			wr32(ctx, a + i * 4, bits(t[i]));
+	}
+}
+static inline u32 clamp255(float f)
+{
+	s32 i = (s32)ftrc(f);
+	return i > 255 ? 255 : i < 0 ? 0 : i;
+}
+
+// transform and light with one directional light: whole function
+__attribute__((noinline)) static u32 DYNACALL shenXform(Sh4Context *ctx, u32 pc)
+{
+	u32 r4 = ctx->r[4], r6 = ctx->r[6];
+	u32 r5 = rd32(rd32(pc + 0x88));
+	const float f1 = 1.f / rdf(rd32(pc + 0x98));
+	const u32 pd = rd32(pc + 0x84) + 128;
+	const float lx = rdf(pd) * f1, ly = rdf(pd + 4) * f1, lz = rdf(pd + 8) * f1;
+	const float amb = rdf(rd32(pc + 0x80));
+	const float32x4_t m0 = vld1q_f32(ctx->xf), m1 = vld1q_f32(ctx->xf + 4), m2 = vld1q_f32(ctx->xf + 8), m3 = vld1q_f32(ctx->xf + 12);
+	const int count = (int)r6;
+	float i = 0.f;
+	float32x4_t o = m3;
+	do
+	{
+		const float32x4_t a = ldv4(r4);
+		const float32x2_t n = ldv2(r4 + 16);
+		r4 += 24;
+		pref(ctx, r4 + 32);
+		const float32x2_t ah = vget_high_f32(a);
+		const float32x4_t v = vaddq_f32(vaddq_f32(vmulq_lane_f32(m0, vget_low_f32(a), 0), vmulq_lane_f32(m1, vget_low_f32(a), 1)),
+				vaddq_f32(vmulq_lane_f32(m2, ah, 0), m3));
+		i = vget_lane_f32(ah, 1) * lx;
+		i = i + vget_lane_f32(n, 0) * ly;
+		i = i + vget_lane_f32(n, 1) * lz;
+		if (0.f > i)
+			i = 0.f;
+		i += amb;
+		const float w = 1.f / vgetq_lane_f32(v, 3);
+		o = vcombine_f32(vmul_n_f32(vget_low_f32(v), w), vset_lane_f32(i, vdup_n_f32(w), 1));
+		stv4(ctx, r5, o);
+		r5 += 16;
+	} while (--r6 != 0);
+	vst1q_f32(ctx->fr + 4, o);
+	ctx->fr[8] = lx; ctx->fr[9] = ly; ctx->fr[10] = lz; ctx->fr[11] = i; ctx->fr[15] = amb;
+	const u32 pout = rd32(pc + 0x90);
+	wr32(ctx, pout, r5);
+	ctx->r[0] = pout; ctx->r[4] = r4; ctx->r[5] = r5; ctx->r[6] = 0;
+	return chargeCycles(ctx, ctx->pr, count * 20);
+}
+
+// transform and light with a list of lights per vertex: from the top of the loop to the end of the function
+__attribute__((noinline)) static u32 DYNACALL shenLights(Sh4Context *ctx, u32 pc)
+{
+	u32 r4 = ctx->r[4], r5 = ctx->r[5], r6 = ctx->r[6];
+	const u32 r9 = ctx->r[9];
+	const u32 pamb = rd32(pc + 0x1a0);
+	const float ax = rdf(pamb), ay = rdf(pamb + 4), az = rdf(pamb + 8);
+	const float32x4_t m0 = vld1q_f32(ctx->xf), m1 = vld1q_f32(ctx->xf + 4), m2 = vld1q_f32(ctx->xf + 8), m3 = vld1q_f32(ctx->xf + 12);
+	int cycles = 0;
+	do
+	{
+		const float32x4_t a = ldv4(r4);
+		const float32x2_t n = ldv2(r4 + 16);
+		const float px = vgetq_lane_f32(a, 0), py = vgetq_lane_f32(a, 1), pz = vgetq_lane_f32(a, 2);
+		const float nx = vgetq_lane_f32(a, 3), ny = vget_lane_f32(n, 0), nz = vget_lane_f32(n, 1);
+		r4 += 24;
+		pref(ctx, r4 + 32);
+		float cr = ax, cg = ay, cb = az;
+		u32 r13 = r9;
+		for (u32 l = rd32(r13); l != 0; l = rd32(r13 += 4))
+		{
+			const s32 type = rds16(l);
+			float k;
+			cycles += 22;
+			if (type == 2)
+			{
+				k = rdf(l + 32) * nx;
+				k = k + rdf(l + 36) * ny;
+				k = k + rdf(l + 40) * nz;
+				if (0.f > k)
+					continue;
+			}
+			else
+			{
+				const float vx = rdf(l + 20) - px, vy = rdf(l + 24) - py, vz = rdf(l + 28) - pz;
+				k = vx * nx;
+				k = k + vy * ny;
+				k = k + vz * nz;
+				if (0.f > k)
+					continue;
+				float d2 = vx * vx;
+				d2 = d2 + vy * vy;
+				d2 = d2 + vz * vz;
+				if (!(rdf(l + 44) > d2) || (type != 3 && type != 4))
+					continue;
+				float q = 1.f / sqrtf(d2);
+				if (type == 4)
+				{
+					float s = rdf(l + 32) * vx;
+					s = s + rdf(l + 36) * vy;
+					s = s + rdf(l + 40) * vz;
+					s = -s * q;
+					k *= q;
+					const float lim = rdf(l + 48);
+					if (lim > s)
+						continue;
+					k *= (s - lim) * rdf(l + 56);
+				}
+				else
+					k *= q;
+				q *= q; q *= q; q *= q;
+				const float at = rdf(l + 60) * q;
+				if (!(at > 1.f))
+					k *= at;
+				cycles += 15;
+			}
+			cr = cr + k * rdf(l + 8);
+			cg = cg + k * rdf(l + 12);
+			cb = cb + k * rdf(l + 16);
+		}
+		const float32x4_t v = vaddq_f32(vaddq_f32(vmulq_lane_f32(m0, vget_low_f32(a), 0), vmulq_lane_f32(m1, vget_low_f32(a), 1)),
+				vaddq_f32(vmulq_lane_f32(m2, vget_high_f32(a), 0), m3));
+		const float w = 1.f / vgetq_lane_f32(v, 3);
+		const u32 col = (clamp255(cr * 255.f) << 16) | (clamp255(cg * 255.f) << 8) | clamp255(cb * 255.f);
+		stv4(ctx, r5 - 12, vcombine_f32(vmul_n_f32(vget_low_f32(v), w), vset_lane_f32(fromBits(col), vdup_n_f32(w), 1)));
+		r5 += 16;
+		cycles += 36;
+	} while (--r6 != 0);
+	r5 -= 12;
+	const u32 pout = rd32(pc + 0x1ac);
+	wr32(ctx, pout, r5);
+	u32 sp = ctx->r[15];
+	for (int i = 10; i <= 14; i++, sp += 4)
+		ctx->r[i] = rd32(sp);
+	ctx->r[15] = sp;
+	ctx->r[0] = pout; ctx->r[4] = r4; ctx->r[5] = r5; ctx->r[6] = 0;
+	return chargeCycles(ctx, ctx->pr, cycles);
+}
+
+static inline u32 shenModulate(u32 a, u32 m)
+{
+	const u64 p = (u64)(a & 0xff00ff) * (m & 0xff00ff);
+	const u64 q = (u64)((a >> 8) & 0xff00ff) * ((m >> 8) & 0xff00ff);
+	return (((u32)p & 0xff00) >> 8) | (((u32)(p >> 32) & 0xff00) << 8) | ((u32)q & 0xff00) | ((m >> 16 & 0xff00) << 16);
+}
+
+// Triangle strips. COLOR: the vertices carry a colour (which may be modulated) instead of an intensity.
+// entry: 0 = start of a strip, 1 = culling loop, 2 = culling loop with the strip state reset first,
+// 3 = same, with the pending flag bit shifted in first
+template<bool COLOR>
+static u32 shenStrips(Sh4Context *ctx, u32 base, int entry)
+{
+	// offsets of the code from the start of a strip (base)
+	const u32 pcEnd = base + (COLOR ? 0x17e : 0x174);
+	const u32 pcClip = base + (COLOR ? 0xbc : 0xb8);
+	const u32 pcClip2 = base + (COLOR ? 0x148 : 0x13e);
+	const u32 litFlag = base + (COLOR ? 0x13a : 0x130);
+	const u32 r10 = ctx->r[10], r13 = ctx->r[13];
+	u32 r0 = ctx->r[0], r4 = ctx->r[4], r5 = ctx->r[5], r6 = ctx->r[6], r7 = ctx->r[7], r8 = ctx->r[8], r9 = ctx->r[9];
+	u32 r11 = ctx->r[11], r12 = ctx->r[12], r14 = ctx->r[14];
+	const float32x2_t f3 = vdup_n_f32(ctx->fr[3]);
+	float32x4_t A = vld1q_f32(ctx->fr + 4), B = vld1q_f32(ctx->fr + 8), C = vld1q_f32(ctx->fr + 12);
+	u32 pc, sz;
+	int tris = 0, sent = 0;
+	const bool mod = COLOR && (ctx->r_bank[0] & 1);
+	bool emit = true;
+	if (COLOR)
+	{
+		const u32 tbl = rd32(ctx->r[15]);
+		emit = rd32(tbl) == base + 0x1a6 && rd32(tbl + 4) == base + 0x326;
+	}
+	static const uint32_t maskA[2] = { ~0u, 0 };
+	const uint32x2_t mask0 = vld1_u32(maskA);
+	u8 *const ram = &mem_b[0];
+	const u32 rmask = RAM_MASK;
+
+	auto vertex = [&](s32 idx) {
+		const u32 a = r13 + ((u32)idx << 4);
+		if (likely((a & 0x1C000000) == 0x0C000000))
+			return vld1q_f32((const float *)(ram + (a & rmask)));
+		return ldv4(a);
+	};
+	auto half = [&](u32 a) -> s32 {
+		if (likely((a & 0x1C000000) == 0x0C000000))
+			return *(const int16_t *)(ram + (a & rmask));
+		return (int16_t)ReadMem16(a);
+	};
+	// writes a vertex to the store queue at r12
+	auto put = [&](float32x4_t v, u32 uvp) {
+		const int16_t uv[4] = { (int16_t)half(uvp), (int16_t)half(uvp + 2), 0, 0 };
+		const float32x2_t t = vmul_f32(vcvt_f32_s32(vget_low_s32(vmovl_s16(vld1_s16(uv)))), f3);
+		u32 c = vgetq_lane_u32(vreinterpretq_u32_f32(v), 3);
+		if (COLOR && mod)
+			c = shenModulate(c, ctx->r_bank[0]);
+		const float32x4_t xyz = vextq_f32(vreinterpretq_f32_u32(vdupq_n_u32(COLOR ? r12 + 4 : r6)), v, 3);
+		const float32x4_t tail = vcombine_f32(t, vreinterpret_f32_u32(vset_lane_u32(c, vdup_n_u32(0), 0)));
+		sent++;
+		if (likely((r12 >> 26) == 0x38))
+		{
+			float *q = (float *)((u8 *)ctx->sq_buffer + (r12 & 0x20));
+			vst1q_f32(q, xyz);
+			vst1q_f32(q + 4, tail);
+		}
+		else
+		{
+			stv4(ctx, r12, xyz);
+			stv4(ctx, r12 + 16, tail);
+		}
+	};
+	auto area = [&]() -> s32 {
+		const float32x2_t a = vget_low_f32(A), b = vget_low_f32(B), c = vget_low_f32(C);
+		const float32x2_t d1 = vsub_f32(c, vbsl_f32(mask0, b, a));
+		const float32x2_t d2 = vsub_f32(c, vbsl_f32(mask0, a, b));
+		const float32x2x2_t t = vtrn_f32(d2, d1);
+		const float32x2_t n = vmul_f32(t.val[0], t.val[1]);
+		return vget_lane_s32(vreinterpret_s32_f32(vsub_f32(n, vrev64_f32(n))), 0);
+	};
+
+	switch (entry)
+	{
+	case 1: goto cull;
+	case 2: goto reset;
+	case 3: r9 = (r9 << 1) | ctx->sr.T; goto reset;
+	}
+strip:
+	{
+		const s32 cnt = half(r14);
+		const s32 i0 = half(r14 + 2);
+		r8 = r14 + 2;
+		r14 += 8;
+		r7 = cnt;
+		r5 = ~0u;
+		B = vertex(i0);
+		if (cnt < 0) {
+			r5 = 0;
+			r7 = -cnt;
+		}
+		u32 z = vgetq_lane_u32(vreinterpretq_u32_f32(B), 2);
+		r5 ^= rd32(rd32(litFlag));
+		r4 = z > r10;
+		r9 = (s32)z >= 0;
+		if (r9)
+			r5 = ~r5;
+		const s32 i1 = half(r14);
+		if (--r7 == 0)
+			goto stripEnd;
+		C = vertex(i1);
+		z = vgetq_lane_u32(vreinterpretq_u32_f32(C), 2);
+		r14 += 6;
+		r4 = (r4 << 1) | (z > r10);
+		r8 -= 6;
+		r9 <<= 1;
+		if ((s32)z >= 0) {
+			r5 = ~r5;
+			r9 |= 1;
+		}
+	}
+reset:
+	r6 = 0;
+	r0 = r4;
+cull:
+	for (;;)
+	{
+		const s32 idx = half(r14);
+		if (--r7 == 0)
+			goto stripEnd;
+		tris++;
+		A = B;
+		if ((r9 & 4) == 0)
+			r5 = ~r5;
+		B = C;
+		C = vertex(idx);
+		const u32 z = vgetq_lane_u32(vreinterpretq_u32_f32(C), 2);
+		r14 += 6;
+		r0 = ((r0 << 1) | (z > r10)) & 7;
+		r9 <<= 1;
+		if ((s32)z >= 0) {
+			r5 = ~r5;
+			r9 |= 1;
+		}
+		r8 += 6;
+		if (COLOR && r0 == 7)
+			continue;
+		s32 k = area();
+		if ((s32)r5 < 0)
+			k ^= 0x80000000;
+		if (k > 0)
+			break;
+	}
+	if (r0 != 0 || (COLOR && !emit))
+	{
+		pc = pcClip;
+		sz = 1;
+		goto out;
+	}
+	r6 = r12;
+	r4 = 0;
+	put(A, r8 + 2);
+	pref(ctx, r12);
+	r12 += 32;
+	put(B, r8 + 8);
+	pref(ctx, r12);
+	r12 += 32;
+	put(C, r8 + 14);
+	for (;;)
+	{
+		const s32 idx = half(r14);
+		if (--r7 == 0)
+			break;
+		tris++;
+		A = B;
+		if ((r9 & 4) == 0)
+			r5 = ~r5;
+		B = C;
+		C = vertex(idx);
+		const u32 z = vgetq_lane_u32(vreinterpretq_u32_f32(C), 2);
+		r14 += 6;
+		r9 <<= 1;
+		if ((s32)z >= 0) {
+			r5 = ~r5;
+			r9 |= 1;
+		}
+		r4 = (r4 << 1) | (z > r10);
+		s32 k = area();
+		if ((s32)r5 < 0)
+			k ^= 0x80000000;
+		r8 += 6;
+		if (!(k > 0))
+		{
+			// end of the visible part: the vertex waiting in the store queue is the last one
+			wr32(ctx, r12, ~0u);
+			pref(ctx, r12);
+			r12 += 32;
+			goto reset;
+		}
+		if (r4 != 0)
+		{
+			pc = pcClip2;
+			sz = 0;
+			goto out;
+		}
+		pref(ctx, r12);
+		r12 += 32;
+		put(C, r8 + 14);
+	}
+	if (r6 != 0)
+	{
+		wr32(ctx, r12, ~0u);
+		pref(ctx, r12);
+		r12 += 32;
+	}
+stripEnd:
+	if (--r11 != 0)
+		goto strip;
+	pc = pcEnd;
+	sz = 1;
+out:
+	ctx->r[0] = r0; ctx->r[4] = r4; ctx->r[5] = r5; ctx->r[6] = r6; ctx->r[7] = r7; ctx->r[8] = r8; ctx->r[9] = r9;
+	ctx->r[11] = r11; ctx->r[12] = r12; ctx->r[14] = r14;
+	if (COLOR)
+	{
+		const u32 tbl = rd32(ctx->r[15]);
+		ctx->r[2] = rd32(pc == pcClip2 ? tbl + 4 : tbl);
+	}
+	vst1q_f32(ctx->fr + 4, A);
+	vst1q_f32(ctx->fr + 8, B);
+	vst1q_f32(ctx->fr + 12, C);
+	ctx->fpscr.SZ = sz;
+	ctx->sr.T = 1;
+	return chargeCycles(ctx, pc, tris * 30 + sent * 26);
+}
+
+#define SHEN_STRIP(name, color, entry, off) \
+	__attribute__((noinline)) static u32 DYNACALL name(Sh4Context *ctx, u32 pc) { return shenStrips<color>(ctx, pc - off, entry); }
+SHEN_STRIP(shenI0, false, 0, 0)
+SHEN_STRIP(shenI1, false, 1, 0x5e)
+SHEN_STRIP(shenI2, false, 2, 0x5a)
+SHEN_STRIP(shenI3, false, 3, 0x58)
+SHEN_STRIP(shenC0, true, 0, 0)
+SHEN_STRIP(shenC1, true, 1, 0x5e)
+SHEN_STRIP(shenC2, true, 2, 0x5a)
+SHEN_STRIP(shenC3, true, 3, 0x58)
+
+static bool codeIs(u32 a, u32 len, u32 hash)
+{
+	u32 h = 0x811c9dc5;
+	for (u32 i = 0; i < len; i += 2)
+		h = (h ^ IReadMem16(a + i)) * 0x01000193;
+	return h == hash;
+}
+static void *shenRoutineAt(u32 v)
+{
+	if ((v & 0x1C000001) != 0x0C000000)
+		return nullptr;
+	const u32 w = (IReadMem16(v) << 16) | IReadMem16(v + 2);
+	switch (w)
+	{
+	case 0x0483c721:
+		if (codeIs(v, 0x6c, 0xdbaa78ff)) return (void *)shenXform;
+		break;
+	case 0xf049f149:
+		if (codeIs(v, 0x19a, 0xf7b41983)) return (void *)shenLights;
+		break;
+	case 0x68e385e1:
+		if (codeIs(v, 0x12e, 0x85109b29)) return (void *)shenI0;
+		if (codeIs(v, 0x138, 0xfa707401)) return (void *)shenC0;
+		break;
+	case 0x471061e1:
+		if (codeIs(v, 0xd0, 0x97bee6c7)) return (void *)shenI1;
+		if (codeIs(v, 0xda, 0x61e7698e)) return (void *)shenC1;
+		break;
+	case 0xe6006043:
+		if (codeIs(v, 0xd4, 0x1573d9fa)) return (void *)shenI2;
+		if (codeIs(v, 0xde, 0x63d22f05)) return (void *)shenC2;
+		break;
+	case 0x4924e600:
+		if (codeIs(v, 0xd6, 0x3844e2c8)) return (void *)shenI3;
+		if (codeIs(v, 0xe0, 0x4cbb9657)) return (void *)shenC3;
+		break;
+	}
+	return nullptr;
+}
 }
 
 #endif
@@ -3225,6 +3680,7 @@ void Arm32Assembler::compile(RuntimeBlockInfo* block, bool force_checks, bool op
 	block->code = (DynarecCodeEntryPtr)codeBuffer.get();
 #ifdef __vita__
 	void *hleRoutine = nullptr;
+	bool hleReturnsPc = false;	// the routine returns the guest address to continue from
 	if (config::DynarecHleVertex && !mmu_enabled())
 	{
 		if (vitahle::ninjaStripLitAt(block->vaddr))
@@ -3239,6 +3695,11 @@ void Arm32Assembler::compile(RuntimeBlockInfo* block, bool force_checks, bool op
 			hleRoutine = (void *)vitahle::ninjaVertexEmit;
 		else if (config::DynarecHleVertex4 && vitahle::ninjaTriLitAt(block->vaddr))
 			hleRoutine = (void *)vitahle::ninjaTriLit;
+		else
+		{
+			hleRoutine = vitahle::shenRoutineAt(block->vaddr);
+			hleReturnsPc = hleRoutine != nullptr;
+		}
 	}
 	if (hleRoutine != nullptr)
 	{
@@ -3248,10 +3709,15 @@ void Arm32Assembler::compile(RuntimeBlockInfo* block, bool force_checks, bool op
 		if (pinFloat)
 			pinnedFrStore();
 		Sub(r0, r8, sizeof(Sh4Context));
+		if (hleReturnsPc)
+			Mov(r1, block->vaddr);
 		call(hleRoutine);
+		if (hleReturnsPc)
+			Mov(r4, r0);
 		if (pinFloat)
 			pinnedFrLoad();
-		loadSh4Reg(r4, reg_pr);
+		if (!hleReturnsPc)
+			loadSh4Reg(r4, reg_pr);
 		block->BlockType = BET_DynamicRet;
 		block->relink_offset = GetCursorOffset();
 		block->relink_data = 0;
