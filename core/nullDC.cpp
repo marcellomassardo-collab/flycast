@@ -181,6 +181,37 @@ bool dc_savestateAllowed() {
 			&& !settings.naomi.multiboard && !MapleLink::StorageEnabled();
 }
 
+static bool saveStateByPieces(RZipFile& zipFile, size_t size)
+{
+	NOTICE_LOG(SAVESTATE, "Not enough memory: saving state piece by piece");
+	std::vector<u8> buffer;
+	try {
+		buffer.reserve(1_MB);
+		Serializer ser([&](const void *data, size_t len) {
+			const u8 *p = (const u8 *)data;
+			while (len > 0)
+			{
+				const size_t l = std::min(len, buffer.capacity() - buffer.size());
+				buffer.insert(buffer.end(), p, p + l);
+				p += l;
+				len -= l;
+				if (buffer.size() == buffer.capacity())
+				{
+					if (zipFile.Write(buffer.data(), buffer.size()) != buffer.size())
+						return false;
+					buffer.clear();
+				}
+			}
+			return true;
+		}, size);
+		dc_serialize(ser);
+	} catch (const std::exception& e) {
+		ERROR_LOG(SAVESTATE, "%s", e.what());
+		return false;
+	}
+	return buffer.empty() || zipFile.Write(buffer.data(), buffer.size()) == buffer.size();
+}
+
 void dc_savestate(int index, const u8 *pngData, u32 pngSize)
 {
 	if (!dc_savestateAllowed())
@@ -191,16 +222,14 @@ void dc_savestate(int index, const u8 *pngData, u32 pngSize)
 	Serializer ser;
 	dc_serialize(ser);
 
-	void *data = malloc(ser.size());
-	if (data == nullptr)
+	const size_t totalSize = ser.size();
+	// If there isn't enough memory for the whole state, it's saved piece by piece
+	void *data = malloc(totalSize);
+	if (data != nullptr)
 	{
-		WARN_LOG(SAVESTATE, "Failed to save state - could not malloc %d bytes", (int)ser.size());
-		os_notify(i18n::T("Save state failed - memory full"), 5000);
-    	return;
+		ser = Serializer(data, totalSize);
+		dc_serialize(ser);
 	}
-
-	ser = Serializer(data, ser.size());
-	dc_serialize(ser);
 
 	hostfs::File *f = nullptr;
 	std::string filename = "";
@@ -236,17 +265,16 @@ void dc_savestate(int index, const u8 *pngData, u32 pngSize)
 	if (pngSize > 0 && f->write(pngData, 1, pngSize) != pngSize)
 		goto fail;
 
-#if 0
-	// Uncompressed savestate
-	f->write(data, 1, ser.size());
-	delete f;
-#else
 	if (!zipFile.Open(f, true))
 		goto fail;
-	if (zipFile.Write(data, ser.size()) != ser.size())
+	if (data == nullptr)
+	{
+		if (!saveStateByPieces(zipFile, totalSize))
+			goto fail;
+	}
+	else if (zipFile.Write(data, totalSize) != totalSize)
 		goto fail;
 	zipFile.Close();
-#endif
 
 	free(data);
 	NOTICE_LOG(SAVESTATE, "Saved state to %s size %d", filename.c_str(), (int)ser.size());
@@ -326,7 +354,21 @@ void dc_loadstate(int index)
 		total_size = (u32)f->tell() - pos;
 		f->seek(pos, SEEK_SET);
 	}
+	// If there isn't enough memory for the whole state, it's loaded piece by piece
 	void *data = malloc(total_size);
+	if (data == nullptr && zipFile.rawFile() != nullptr)
+	{
+		NOTICE_LOG(SAVESTATE, "Not enough memory: loading state piece by piece");
+		try {
+			Deserializer deser([&](void *p, size_t len) { return zipFile.Read(p, len); }, total_size);
+			emu.loadstate(deser);
+			NOTICE_LOG(SAVESTATE, "Loaded state ver %d from %s size %d", deser.version(), filename.c_str(), total_size);
+		} catch (const std::exception& e) {
+			ERROR_LOG(SAVESTATE, "%s", e.what());
+			os_notify(i18n::T("Failed to load state"), 5000, e.what());
+		}
+		return;
+	}
 	if (data == nullptr)
 	{
 		WARN_LOG(SAVESTATE, "Failed to load state - could not malloc %d bytes", total_size);

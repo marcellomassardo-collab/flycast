@@ -138,6 +138,17 @@ Deserializer::Deserializer(const void *data, size_t limit, bool rollback)
 		if (limit <= 8)
 			throw Exception("Can't find MEM section in RetroArch savestate");
 	}
+	readHeader();
+}
+
+Deserializer::Deserializer(Reader reader, size_t limit)
+	: SerializeBase(limit, false), reader(std::move(reader))
+{
+	readHeader();
+}
+
+void Deserializer::readHeader()
+{
 	deserialize(_version);
 	if (_version < V42)
 		throw Exception("Unsupported version");
@@ -155,6 +166,17 @@ Deserializer::Deserializer(const void *data, size_t limit, bool rollback)
 
 Serializer::Serializer(void *data, size_t limit, bool rollback)
 	: SerializeBase(limit, rollback), data((u8 *)data)
+{
+	writeHeader();
+}
+
+Serializer::Serializer(Writer writer, size_t limit)
+	: SerializeBase(limit, false), data(nullptr), writer(std::move(writer))
+{
+	writeHeader();
+}
+
+void Serializer::writeHeader()
 {
 	Version v = Current;
 	serialize(v);

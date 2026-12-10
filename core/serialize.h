@@ -20,6 +20,7 @@
 #include "types.h"
 
 #include <cstring>
+#include <functional>
 #include <limits>
 
 class SerializeBase
@@ -73,7 +74,11 @@ protected:
 class Deserializer : public SerializeBase
 {
 public:
+	// Read data from a stream. Must return the number of bytes actually read.
+	using Reader = std::function<size_t(void *, size_t)>;
+
 	Deserializer(const void *data, size_t limit, bool rollback = false);
+	Deserializer(Reader reader, size_t limit);
 
 	template<typename T>
 	void deserialize(T& obj)
@@ -100,7 +105,20 @@ public:
 			WARN_LOG(SAVESTATE, "Savestate overflow: current %d limit %d sz %d", (int)this->_size, (int)limit, (int)size);
 			throw Exception("Invalid savestate");
 		}
-		data += size;
+		if (reader)
+		{
+			u8 buf[512];
+			for (size_t left = size; left > 0; )
+			{
+				const size_t l = std::min(left, sizeof(buf));
+				if (reader(buf, l) != l)
+					throw Exception("I/O error");
+				left -= l;
+			}
+		}
+		else {
+			data += size;
+		}
 		this->_size += size;
 	}
 
@@ -114,13 +132,24 @@ private:
 			WARN_LOG(SAVESTATE, "Savestate overflow: current %d limit %d sz %d", (int)this->_size, (int)limit, (int)size);
 			throw Exception("Invalid savestate");
 		}
-		memcpy(dest, data, size);
-		data += size;
+		if (reader)
+		{
+			if (reader(dest, size) != size)
+				throw Exception("I/O error");
+		}
+		else
+		{
+			memcpy(dest, data, size);
+			data += size;
+		}
 		this->_size += size;
 	}
 
+	void readHeader();
+
 	Version _version;
-	const u8 *data;
+	const u8 *data = nullptr;
+	Reader reader;
 };
 
 class Serializer : public SerializeBase
@@ -129,7 +158,11 @@ public:
 	Serializer()
 		: Serializer(nullptr, std::numeric_limits<size_t>::max(), false) {}
 
+	// Write data to a stream. Must return false if an error occurs.
+	using Writer = std::function<bool(const void *, size_t)>;
+
 	Serializer(void *data, size_t limit, bool rollback = false);
+	Serializer(Writer writer, size_t limit);
 
 	template<typename T>
 	void serialize(const T& obj)
@@ -151,9 +184,20 @@ public:
 	{
 		if (data != nullptr)
 			data += size;
+		else if (writer)
+		{
+			const u8 zeroes[512]{};
+			for (size_t left = size; left > 0; )
+			{
+				const size_t l = std::min(left, sizeof(zeroes));
+				if (!writer(zeroes, l))
+					throw Exception("I/O error");
+				left -= l;
+			}
+		}
 		this->_size += size;
 	}
-	bool dryrun() const { return data == nullptr; }
+	bool dryrun() const { return data == nullptr && !writer; }
 
 private:
 	void doSerialize(const void *src, size_t size)
@@ -168,10 +212,15 @@ private:
 			memcpy(data, src, size);
 			data += size;
 		}
+		else if (writer && !writer(src, size))
+			throw Exception("I/O error");
 		this->_size += size;
 	}
 
+	void writeHeader();
+
 	u8 *data;
+	Writer writer;
 };
 
 template<typename T>
