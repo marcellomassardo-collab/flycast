@@ -897,6 +897,25 @@ static bool gameImageButton(ImguiTexture& texture, const std::string& tooltip, I
     return pressed;
 }
 
+// The discs of a game share the same box art: show the number of the disc in the corner
+static void discNumberBadge(const std::string& fileName)
+{
+	const size_t pos = fileName.find("(Disc ");
+	if (pos == std::string::npos)
+		return;
+	const size_t end = fileName.find(')', pos);
+	if (end == std::string::npos || end <= pos + 6 || end - pos > 12)
+		return;
+	const std::string label = fileName.substr(pos + 6, end - pos - 6);
+	const ImVec2 padding = ScaledVec2(8, 4);
+	const ImVec2 textSize = ImGui::CalcTextSize(label.c_str());
+	const ImVec2 max = ImGui::GetItemRectMax();
+	const ImVec2 min(max.x - textSize.x - padding.x * 2, max.y - textSize.y - padding.y * 2);
+	ImDrawList *drawList = ImGui::GetWindowDrawList();
+	drawList->AddRectFilled(min, max, IM_COL32(0, 0, 0, 210), uiScaled(4));
+	drawList->AddText(ImVec2(min.x + padding.x, min.y + padding.y), IM_COL32_WHITE, label.c_str());
+}
+
 #ifdef TARGET_UWP
 void gui_load_game()
 {
@@ -1047,6 +1066,7 @@ static void gui_display_content()
 						counter++;
 						ImguiFileTexture tex(art.boxartPath);
 						pressed = gameImageButton(tex, game.name, responsiveBoxVec2, gameName);
+						discNumberBadge(game.fileName);
 					}
 					else {
 						pressed = ImGui::Selectable(gameName.c_str());
