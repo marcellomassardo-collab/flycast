@@ -66,6 +66,7 @@ using namespace i18n;
 #ifdef __vita__
 #include <vitasdk.h>
 extern bool is_standalone;
+extern bool vita_relaunched;
 extern bool is_ap_on;
 extern bool is_bypass_on;
 extern bool folder_reset;
@@ -482,6 +483,24 @@ void gui_start_game(const std::string& path)
 	reset_vmus();
     chat.reset();
 
+#ifdef __vita__
+	// Switching games leaves the heap fragmented and the next big game can fail to allocate:
+	// restart the app and start the new game in a fresh process.
+	{
+		static bool gameLoadedBefore;
+		if (gameLoadedBefore && !path.empty())
+		{
+			FILE *rf = fopen("ux0:data/flycast/relaunch.txt", "w");
+			if (rf != nullptr)
+			{
+				fprintf(rf, "%s\n", path.c_str());
+				fclose(rf);
+				sceAppMgrLoadExec("app0:eboot.bin", nullptr, nullptr);
+			}
+		}
+		gameLoadedBefore = true;
+	}
+#endif
 	scanner.stop();
 #ifdef __vita__
 	// FIXME: Workaround to get the json database be generated at all
@@ -1393,7 +1412,9 @@ void gui_display_ui()
 #endif
 		if (!settings.content.path.empty() || settings.naomi.slave)
 		{
-#ifndef __ANDROID__
+#if defined(__vita__)
+			commandLineStart = !vita_relaunched;
+#elif !defined(__ANDROID__)
 			commandLineStart = true;
 #endif
 			if (settings.content.path.substr(0, 7) == "dc_bios")

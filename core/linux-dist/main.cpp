@@ -25,6 +25,7 @@
 int _newlib_heap_size_user = 175_MB;
 unsigned int _pthread_stack_default_user = 256 * 1024; // The 32 KB default overflows in the game loading thread with redump .cue images
 bool is_standalone = false;
+bool vita_relaunched = false;
 
 extern "C" {
 void *__wrap_calloc(uint32_t nmember, uint32_t size) { return vglCalloc(nmember, size); }
@@ -348,6 +349,19 @@ int main(int argc, char* argv[])
 	}
 	// Test mode: boot a game directly if ux0:data/flycast/autostart.txt exists (one line: path of the game)
 	static char autostartPath[512];
+	// Game switch: gui_start_game restarted the app to start the next game with a clean heap
+	if (argc == 0) {
+		FILE *rf = fopen("ux0:data/flycast/relaunch.txt", "r");
+		if (rf != nullptr) {
+			if (fgets(autostartPath, sizeof(autostartPath), rf) != nullptr) {
+				size_t l = strlen(autostartPath);
+				while (l > 0 && (autostartPath[l - 1] == 10 || autostartPath[l - 1] == 13)) autostartPath[--l] = 0;
+				if (l > 0) { argc = 2; launch_argv[1] = autostartPath; vita_relaunched = true; }
+			}
+			fclose(rf);
+			sceIoRemove("ux0:data/flycast/relaunch.txt");
+		}
+	}
 	if (argc == 0) {
 		FILE *af = fopen("ux0:data/flycast/autostart.txt", "r");
 		if (af != nullptr) {
