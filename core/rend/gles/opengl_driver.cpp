@@ -105,6 +105,17 @@ ImTextureID OpenGLDriver::updateTexture(const std::string& name, const u8 *data,
 		glcache.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 		glcache.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	}
+	if (!gl.border_clamp_supported && data != nullptr && width > 0 && height > 0)
+	{
+		// Images are letterboxed with texture coordinates outside [0, 1]. Without a border color the edge
+		// texels would be stretched there, so surround the image with a transparent texel instead.
+		const int pw = width + 2, ph = height + 2;
+		std::vector<u8> padded((size_t)pw * ph * 4, 0);
+		for (int y = 0; y < height; y++)
+			memcpy(&padded[((size_t)(y + 1) * pw + 1) * 4], data + (size_t)y * width * 4, (size_t)width * 4);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, pw, ph, 0, GL_RGBA, GL_UNSIGNED_BYTE, padded.data());
+		return textures[name] = (ImTextureID)(u64)texId;
+	}
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
 
     return textures[name] = (ImTextureID)(u64)texId;
