@@ -17,6 +17,7 @@
     along with reicast.  If not, see <https://www.gnu.org/licenses/>.
  */
 #include "mmu.h"
+#include "emulator.h"
 #include "hw/sh4/sh4_if.h"
 #include "hw/sh4/sh4_core.h"
 #include "types.h"
@@ -231,6 +232,8 @@ void UTLB_Sync(u32 entry)
 			mmuOn = true;
 			NOTICE_LOG(SH4, "Enabling on-demand Full MMU support");
 			mmu_set_state();
+			// The code compiled so far doesn't translate addresses
+			emu.getSh4Executor()->ResetCache();
 		}
 	}
 }

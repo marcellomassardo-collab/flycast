@@ -89,6 +89,9 @@ public:
 	virtual void compile(RuntimeBlockInfo* block, bool smc_checks, bool optimise) = 0;
 	// Signal the dynarec that the code buffer has been cleared. It should re-generate its main loop if needed.
 	virtual void reset() {}
+	// Returns the address to jump to when the running main loop doesn't suit the current MMU mode anymore, or null.
+	// New blocks must not be compiled and run until the main loop has been left and generated again.
+	virtual DynarecCodeEntryPtr leaveMainLoop() { return nullptr; }
 	// Run the code.
 	// cntx points right after the Sh4RCB struct, which corresponds to the start of the 512 MB virtual address space
 	// (if available).
